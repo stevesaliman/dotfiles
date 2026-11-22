@@ -31,6 +31,9 @@ if [ -f /etc/profile ]; then
     . /etc/profile
 fi
 
+# Make sure my bin is in the path for non-interactive shells
+export PATH="$HOME/bin:$PATH"
+
 # if we aren't in an interactive shell, just bail here.
 case $- in
     *i*) ;;

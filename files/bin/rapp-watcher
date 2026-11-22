@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# rapp-watcher: run an app in an Xpra session; stop the session when the last app exits.
+# usage: rapp-watcher DISPLAY_NUMBER command [args...]
+
+
+[ $# -ge 2 ] || { echo "usage: ${0##*/} DISPLAY_NUMBER command [args...]" >&2; exit 1; }
+dnum=$1; shift
+dir="$HOME/.cache/rapp-apps/$dnum"
+
+# Rotate the log if it is bigger han MAX bytes (default is 256k; keep one old copy. Takes the name
+# of the logfile and an optional max.
+rotate_log() {
+    local f=$1 max=${2:-262144}
+    if [ -f "$f" ] && [ "$(stat -c %s "$f")" -gt "$max" ]; then
+        mv -f "$f" "$f.1"
+    fi
+}
+
+logfile="$HOME/.cache/rapp-apps/wrapper.log" 
+rotate_log "$logfile"
+
+exec >>"$logfile" 2>&1
+log() { echo "$(date '+%F %T') [:$DNUM pid $$] $*"; }
+
+# First thing's first.  Do we have xpra installed?
+xpra_version=$(xpra --version) > /dev/null 2>&1
+if [ -z "$xpra_version" ]; then
+  log "Xpra not installed or on the path!"
+  exit 1
+else
+  log "Found $xpra_version"
+fi
+
+log "start: $* (DISPLAY=${DISPLAY:-unset} PATH=$PATH)"            # new
+
+mkdir -p "$dir"
+touch "$dir/$$"        # register this app (file name = wrapper PID)
+"$@"                   # run the app and wait for it to exit
+rc=$?
+log "exited rc=$rc: $1"
+rm -f "$dir/$$"        # unregister
+sleep 3                # grace period for apps that restart or hand off
+# Drop stale entries (wrappers that were killed), then see if any remain
+alive=0
+for f in "$dir"/*; do
+    [ -e "$f" ] || continue
+    if kill -0 "$(basename "$f")" 2>/dev/null; then
+        alive=1
+    else
+        rm -f "$f"
+    fi
+done
+if [ "$alive" -eq 0 ]; then
+    log "last app gone, stopping session"
+    xpra stop ":$dnum"
+    log "xpra stop rc=$?"
+else
+    log "other apps still running, leaving session up"
+fi
+  

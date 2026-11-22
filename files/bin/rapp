@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+
+# This script runs apps on a remote host in an Xpra session shown on this desktop
+# usage: rapp config                      list hosts (* = default)
+#        rapp config user@host [name]     add or replace a host - the name defaults to the host
+#        rapp config default name         choose the default host
+#        rapp config remove name          remove a host
+#        rapp [-h name] program [args...]
+#
+# Some applications have default arguments applied by the script to save typing.  For example, 
+# firefox specifies a profile.  Anything after the program is appended to the default args.
+
+# First thing's first.  Do we have xpra installed?
+xpra_version=$(xpra --version) > /dev/null 2>&1
+if [ -z "$xpra_version" ]; then
+  echo "Xpra not installed or on the path!"
+  exit 1
+else
+  echo "Found $xpra_version"
+fi
+
+# Suppress the deprecation warnings from xpra
+export PYTHONWARNINGS=ignore
+
+# local variables
+prog=${0##*/}
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/rapp"
+hosts_file="$config_dir/hosts"        # lines: NAME user@host
+default_file="$config_dir/default"    # name of the default host
+display_file="$config_dir/display"    # optional per-desktop display number
+log_dir="${XDG_CACHE_HOME:-$HOME/.cache}/rapp"
+watcher=rapp-watcher                     # server-side watcher
+
+# ------------------------------------------------------------------------------------------------
+usage() {
+    cat >&2 <<EOF
+usage: $prog config                      list hosts (* = default)
+       $prog config user@host [name]     add or replace a host - the name defaults to the host
+       $prog config default name         choose the default host
+       $prog config remove name          remove a host
+       $prog [-h name] program [args...]
+EOF
+}
+
+# ------------------------------------------------------------------------------------------------
+# Rotate the log if it is bigger han MAX bytes (default is 256k; keep one old copy. Takes the name
+# of the logfile and an optional max.
+rotate_log() {
+    local f=$1 max=${2:-262144}
+    if [ -f "$f" ] && [ "$(stat -c %s "$f")" -gt "$max" ]; then
+        mv -f "$f" "$f.1"
+    fi
+}
+
+# ------------------------------------------------------------------------------------------------
+# This function sets default args for certain known applications to save typing.  It takes an app
+# name, and sets the APP_ARGS variable for use later.
+set_app_args() {
+    DEFAULT_APP_ARGS=()
+    case "$1" in
+        chromium) DEFAULT_APP_ARGS=(--no-first-run) ;;
+        firefox)  DEFAULT_APP_ARGS=(--no-remote --profile=rapp) ;;
+        vlc)      DEFAULT_APP_ARGS=(--no-one-instance --vout=xcb_x11) ;;
+        *)        : ;;   # unrecognized: pass args through unchanged
+    esac
+}
+
+# ------------------------------------------------------------------------------------------------
+# Get the xpra host config from our config file.  Takes the name of a host and returns the 
+# user@host string for it.
+lookup_host() {   # NAME -> prints user@host, or nothing
+    awk -v n="$1" '$1 == n { print $2; exit }' "$hosts_file" 2>/dev/null
+}
+
+# ------------------------------------------------------------------------------------------------
+# Lists the hosts currently configured, with a * before the default host.
+list_hosts() {
+    local _def _name _target _mark
+    [ -s "$hosts_file" ] || { echo "No hosts configured." >&2; return 1; }
+    _def=$(cat "$default_file" 2>/dev/null)
+    while read -r _name target; do
+        [ -n "$_name" ] || continue
+        if [ "$_name" = "$_def" ]; then _mark='*'; else _mark=' '; fi
+        printf '%s %-15s %s\n' "$_mark" "$_name" "$_target"
+    done < "$hosts_file"
+}
+
+[ $# -ge 1 ] || { usage; exit 1; }
+
+# ------------------------------------------------------------------------------------------------
+# ---- config mode ----
+if [ "$1" = "config" ]; then
+    shift
+    mkdir -p "$config_dir" || exit 1
+    case "${1:-}" in
+        "")
+            # No argument given to config, so list what we have.
+            list_hosts || exit 1
+            ;;
+        default)
+            # Set the default to the next arg.
+            [ $# -eq 2 ] || { usage; exit 1; }
+            [ -n "$(lookup_host "$2")" ] || { echo "error: unknown host name '$2'" >&2; exit 1; }
+            printf '%s\n' "$2" > "$default_file" || exit 1
+            echo "Default host is now '$2'"
+            ;;
+        remove)
+            # Remove the next arg from the configuration
+            [ $# -eq 2 ] || { usage; exit 1; }
+            [ -n "$(lookup_host "$2")" ] || { echo "error: unknown host name '$2'" >&2; exit 1; }
+            awk -v n="$2" '$1 != n' "$hosts_file" > "$hosts_file.tmp" \
+                && mv "$hosts_file.tmp" "$hosts_file" || exit 1
+            [ "$(cat "$default_file" 2>/dev/null)" = "$2" ] && rm -f "$default_file"
+            echo "Removed host '$2'"
+            ;;
+        *)
+            # Not listing the default, not removing, must be adding. If no name was given, use the
+            # host part of the user@host pair.
+            [ $# -le 2 ] || { usage; exit 1; }
+            target=$1
+            name=${2:-${target#*@}}
+            [[ $target =~ ^[^@[:space:]]+@[^@[:space:]]+$ ]] \
+                || { echo "error: host must be user@host (got '$target')" >&2; exit 1; }
+            [[ $name =~ ^[A-Za-z0-9._-]+$ ]] \
+                || { echo "error: bad host name '$name'" >&2; exit 1; }
+            { [ -f "$hosts_file" ] && awk -v n="$name" '$1 != n' "$hosts_file"
+              echo "$name $target"; } > "$hosts_file.tmp" \
+                && mv "$hosts_file.tmp" "$hosts_file" || exit 1
+            [ -s "$default_file" ] || echo "$name" > "$default_file"
+            echo "Saved host '$name' ($target)"
+            ;;
+    esac
+    exit 0
+fi
+
+# ------------------------------------------------------------------------------------------------
+# ---- app mode: ----
+# First, pick the host.  Precedence: 
+# 1. The host specified by the -h argument.
+# 2. The value of the XPRA_APP_HOST variable.
+# 3. The configured default.
+host_name=${XPRA_APP_HOST:-}
+if [ "$1" = "-h" ]; then
+    [ $# -ge 3 ] || { usage; exit 1; }
+    host_name=$2
+    shift 2
+fi
+if [ ! -s "$hosts_file" ]; then
+    echo "No hosts configured. Run: $prog config user@host [name]" >&2
+    exit 1
+fi
+[ -n "$host_name" ] || host_name=$(cat "$default_file" 2>/dev/null)
+if [ -z "$host_name" ]; then
+    echo "No default host. Run: $prog config default NAME (or use -h NAME)" >&2
+    list_hosts >&2
+    exit 1
+fi
+server=$(lookup_host "$host_name")
+if [ -z "$server" ]; then
+    echo "Unknown host '$host_name'. Known hosts:" >&2
+    list_hosts >&2
+    exit 1
+fi
+
+# ---- Next, set the display number: unique per desktop so desktops don't share a session ----
+# Order: $XPRA_APP_DISPLAY, then the display file, then a number derived
+# from this machine's hostname (range 100-899).
+if [ -n "$XPRA_APP_DISPLAY" ]; then
+    dnum=$XPRA_APP_DISPLAY
+elif [ -s "$display_file" ]; then
+    read -r dnum < "$display_file"
+else
+    dnum=$(( 100 + $(hostname | cksum | cut -d' ' -f1) % 800 ))
+fi
+[[ $dnum =~ ^[0-9]+$ ]] || { echo "error: bad display number '$dnum'" >&2; exit 1; }
+
+# ---- build the commands ----
+[ $# -ge 1 ] || { usage; exit 1; }
+session="ssh://$server/$dnum"
+app=$1; shift
+set_app_args "$app"
+# remote command as an argv array
+remote=("$watcher" "$dnum" "$app" "${DEFAULT_APP_ARGS[@]}" "$@")
+# string form, only for "xpra start --start-child="
+cmd=$(printf '%q ' "${remote[@]}")
+
+# ---- one shared SSH connection per server (passphrase asked once) ----
+mkdir -p "$log_dir"
+log="$log_dir/$host_name.log"
+rotate_log "$log"
+ctl="${XDG_RUNTIME_DIR:-/tmp}/rapp-ssh-%C"     # %C includes the remote host
+ssh_opts=(-o ControlMaster=auto -o "ControlPath=$ctl" -o ControlPersist=8h)
+ssh "${ssh_opts[@]}" "$server" true || { echo "ssh to $server failed" >&2; exit 1; }
+xpra_opts=(--ssh="ssh -o ControlMaster=auto -o ControlPath=$ctl -o ControlPersist=8h")
+
+client_opts=(--title="[@hostinfo@] @title@" --border=red,4)
+
+launch() {
+    echo "=== $(date '+%F %T') $prog $app on $host_name (:$dnum) ==="
+    # See if we already have an xpra session to the server.  If so, add a new child.  If not, start
+    # a new session.
+    if xpra info "$session" "${xpra_opts[@]}" >/dev/null 2>&1; then
+        xpra control "$session" "${xpra_opts[@]}" -- start-child "${remote[@]}"
+        if ! pgrep -f "xpra (attach|start) $session" >/dev/null; then
+            xpra attach "$session" --speaker=on "${xpra_opts[@]}" "${client_opts[@]}"
+        fi
+    else
+        xpra start "$session" --start-child="$cmd" --speaker=on "${xpra_opts[@]}" "${client_opts[@]}"
+    fi
+}
+
+# ---- run detached, give the prompt back ----
+( trap '' HUP; launch ) >>"$log" 2>&1 </dev/null &
+disown
+echo "Started $app on $host_name (:$dnum, log: $log) - the first app takes a moment..."
