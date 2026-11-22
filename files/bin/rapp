@@ -7,7 +7,7 @@
 #        rapp config remove name          remove a host
 #        rapp [-h name] program [args...]
 #
-# Some applications have default arguments applied by the script to save typing.  For example, 
+# Some applications have default arguments applied by the script to save typing.  For example,
 # firefox specifies a profile.  Anything after the program is appended to the default args.
 
 # First thing's first.  Do we have xpra installed?
@@ -59,14 +59,14 @@ set_app_args() {
     DEFAULT_APP_ARGS=()
     case "$1" in
         chromium) DEFAULT_APP_ARGS=(--no-first-run) ;;
-        firefox)  DEFAULT_APP_ARGS=(--no-remote --profile=rapp) ;;
+        firefox)  DEFAULT_APP_ARGS=(--no-remote -P rapp) ;;
         vlc)      DEFAULT_APP_ARGS=(--no-one-instance --vout=xcb_x11) ;;
         *)        : ;;   # unrecognized: pass args through unchanged
     esac
 }
 
 # ------------------------------------------------------------------------------------------------
-# Get the xpra host config from our config file.  Takes the name of a host and returns the 
+# Get the xpra host config from our config file.  Takes the name of a host and returns the
 # user@host string for it.
 lookup_host() {   # NAME -> prints user@host, or nothing
     awk -v n="$1" '$1 == n { print $2; exit }' "$hosts_file" 2>/dev/null
@@ -135,7 +135,7 @@ fi
 
 # ------------------------------------------------------------------------------------------------
 # ---- app mode: ----
-# First, pick the host.  Precedence: 
+# First, pick the host.  Precedence:
 # 1. The host specified by the -h argument.
 # 2. The value of the XPRA_APP_HOST variable.
 # 3. The configured default.
