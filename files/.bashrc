@@ -32,7 +32,7 @@ if [ -f /etc/profile ]; then
 fi
 
 # Make sure my bin is in the path for non-interactive shells
-export PATH="$HOME/bin:$PATH"
+export PATH="$HOME/bin:$HOME/.local/bin:$PATH"
 
 # if we aren't in an interactive shell, just bail here.
 case $- in
@@ -198,10 +198,13 @@ fi
 #fi
 #export SOURCED=true
 
-# Finish the path.  We always want the user's bin at the very front, followed by the bin and cargo
-# dirs under this script's dir so that scripts from this project are used ahead of whatever comes
-# from things like sdkman.
-export PATH=${df_home}/bin:${df_home}/.cargo/bin:$PATH
+# Finish the path.  We always want the user's bin at the very front, followed by the .local/bin and
+# cargo dirs under this script's dir so that scripts from this project are used ahead of whatever
+# comes from things like sdkman.
+export PATH=${df_home}/bin:${df_home}/.local/bin:${df_home}/.cargo/bin:$PATH
+if [ -d "${HOME}/.local/bin" ] && [[ ":$PATH:" != *":${HOME}/.local/bin:"* ]]; then
+    export PATH=${HOME}/.local/bin:$PATH
+fi
 if [ -d "${HOME}/bin" ] && [[ ":$PATH:" != *":${HOME}/bin:"* ]]; then
     export PATH=${HOME}/bin:$PATH
 fi

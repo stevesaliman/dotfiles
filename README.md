@@ -20,6 +20,10 @@ copies files to the same location under the Firefox profile directory.  See the 
 the firefox directory for more information about how the customizations work.
 
 Notes:
+- There are two bin directories under $HOME.  $HOME/bin is meant for files managed by the dotfiles
+  project.  $HOME/.local/bin is meant for files installed separately, like uv, mkdocs, etc. The idea
+  is to be able to distinguish between files on all boxes and ones only on this one.
+
 - The signal-reset program came from https://github.com/thomaslee/signal-reset, and is used to work
   around https://youtrack.jetbrains.com/issue/IDEA-157989.
 
